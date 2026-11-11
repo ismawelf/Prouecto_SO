@@ -65,6 +65,56 @@ static void cmd_create(const std::vector<std::string>& tokens) {
               << " e ingresado a la cola de LISTOS en el tick " << pcb.arrival_time << ".\n";
     pthread_mutex_unlock(&g_system.mutex);
 }
+static void cmd_edit(const std::vector<std::string>& tokens) {
+    // 1. Validar sintaxis: edit <PID> arrival <nuevo_tiempo>
+    if (tokens.size() != 4 || tokens[2] != "arrival") {
+        std::cout << "[ERROR DE SINTAXIS]: Uso correcto: edit <PID> arrival <nuevo_tiempo>\n";
+        return;
+    }
+
+    // 2. Validar tipos
+    if (!isInteger(tokens[1]) || !isInteger(tokens[3])) {
+        std::cout << "[ERROR DE TIPO]: El PID y el nuevo tiempo deben ser números enteros positivos.\n";
+        return;
+    }
+    
+    int pid = std::stoi(tokens[1]);
+    int new_time = std::stoi(tokens[3]);
+
+    if (new_time < 0) {
+        std::cout << "[ERROR DE RANGO]: El Arrival Time no puede ser negativo.\n";
+        return;
+    }
+
+    // 3. Entrar a la sección crítica (MUTEX)
+    pthread_mutex_lock(&g_system.mutex);
+    
+    // 4. Verificar existencia del PID
+    if (g_system.process_table.find(pid) == g_system.process_table.end()) {
+        std::cout << "[ERROR]: El PID " << pid << " no existe en el sistema.\n";
+        pthread_mutex_unlock(&g_system.mutex);
+        return;
+    }
+
+    auto& pcb = g_system.process_table[pid];
+    
+    // 5. Validar estado (Protección vital: no editar si ya pasó por la CPU)
+    if (pcb.start_time != -1 || pcb.state == ProcessState::TERMINATED) {
+        std::cout << "[ERROR DE ESTADO]: No se puede editar el Arrival Time de un proceso que ya inició su ejecución.\n";
+        pthread_mutex_unlock(&g_system.mutex);
+        return;
+    }
+
+    // 6. Aplicar la actualización
+    int old_time = pcb.arrival_time;
+    pcb.arrival_time = new_time;
+
+    std::cout << "[OK]: Arrival Time del PID " << pid << " ('" << pcb.name 
+              << "') actualizado de " << old_time << " a " << new_time << " ticks.\n";
+              
+    // 7. Liberar sección crítica
+    pthread_mutex_unlock(&g_system.mutex);
+}
 
 static void cmd_load(const std::vector<std::string>& tokens) {
     if (tokens.size() != 2) {
@@ -293,6 +343,7 @@ static void cmd_help() {
     std::cout << "                     MANUAL DE USUARIO - CLI SHELL                    \n";
     std::cout << "======================================================================\n";
     std::cout << "  create <name> <burst> [prio] : Crea un nuevo proceso\n";
+    std::cout << "  edit <PID> arrival <tick>    : Modifica el Arrival Time de un proceso\n";
     std::cout << "  load <archivo>               : Carga masiva de procesos por lote\n";
     std::cout << "  ps                           : Muestra la tabla de procesos\n";
     std::cout << "  pcb <PID>                    : Muestra el detalle del PCB de un proceso\n";
@@ -340,6 +391,8 @@ void* cli_thread(void* arg) {
             break;
         } else if (cmd == "create") {
             cmd_create(tokens);
+        } else if (cmd == "edit") {
+            cmd_edit(tokens);
         } else if (cmd == "load") {
             cmd_load(tokens);
         } else if (cmd == "ps") {

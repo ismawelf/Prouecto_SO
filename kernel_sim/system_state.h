@@ -2,6 +2,7 @@
 #define SYSTEM_STATE_H
 
 #include "pcb.h"
+#include "mmu.h"
 #include <vector>
 #include <deque>
 #include <map>
@@ -33,6 +34,9 @@ struct SystemState {
     // Historial para el Diagrama de Gantt
     std::vector<GanttEntry> gantt_history;
     int total_idle_ticks;
+
+    // MMU desacoplada: paginación bajo demanda y reemplazo local.
+    MemoryManager mmu;
 
     SystemState() 
         : clock_ticks(0), speed_ms(1000), is_engine_running(false), is_system_active(true),

@@ -6,16 +6,28 @@
 #include <vector>
 #include <iomanip>
 #include <cctype>
+#include <climits>
+#include <algorithm>
+#include <stdexcept>
 
-// Helper para validar si un string es un número entero estricto
-static bool isInteger(const std::string& s) {
+// Parseo estricto de enteros: sin letras ni espacios internos; evita desbordamientos
+static bool parseIntStrict(const std::string& s, int& out) {
     if (s.empty()) return false;
     size_t start = (s[0] == '-') ? 1 : 0;
     if (start == 1 && s.length() == 1) return false;
     for (size_t i = start; i < s.length(); ++i) {
-        if (!std::isdigit(s[i])) return false;
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
     }
-    return true;
+    try {
+        long long val = std::stoll(s);
+        if (val < INT_MIN || val > INT_MAX) return false;
+        out = static_cast<int>(val);
+        return true;
+    } catch (const std::out_of_range&) {
+        return false;
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
 }
 
 // Comandos individuales
@@ -26,22 +38,21 @@ static void cmd_create(const std::vector<std::string>& tokens) {
         return;
     }
     std::string name = tokens[1];
-    if (!isInteger(tokens[2])) {
+    int burst = 0;
+    if (!parseIntStrict(tokens[2], burst)) {
         std::cout << "[ERROR DE TIPO]: La ráfaga debe ser un entero mayor a 0.\n";
         return;
     }
-    int burst = std::stoi(tokens[2]);
     if (burst <= 0) {
         std::cout << "[ERROR DE RANGO]: La ráfaga debe ser un entero positivo mayor a 0.\n";
         return;
     }
     int priority = 3;
     if (tokens.size() == 4) {
-        if (!isInteger(tokens[3])) {
+        if (!parseIntStrict(tokens[3], priority)) {
             std::cout << "[ERROR DE TIPO]: La prioridad debe ser un entero entre 1 y 5.\n";
             return;
         }
-        priority = std::stoi(tokens[3]);
         if (priority < 1 || priority > 5) {
             std::cout << "[ERROR DE RANGO]: La prioridad debe estar en el rango de 1 a 5.\n";
             return;
@@ -52,17 +63,24 @@ static void cmd_create(const std::vector<std::string>& tokens) {
     PCB pcb;
     pcb.pid = g_system.next_pid++;
     pcb.name = name;
-    pcb.state = ProcessState::READY; // Ingresa directo a la cola de LISTOS
     pcb.priority = priority;
     pcb.arrival_time = g_system.clock_ticks;
     pcb.initial_burst = burst;
     pcb.remaining_burst = burst;
 
-    g_system.process_table[pcb.pid] = pcb;
-    g_system.ready_queue.push_back(pcb.pid);
+    // Si ya llegó (o clock==0), entra a READY; si arrival_time es futuro, permanece en NEW
+    if (g_system.clock_ticks == 0 || pcb.arrival_time <= g_system.clock_ticks) {
+        pcb.state = ProcessState::READY;
+        g_system.ready_queue.push_back(pcb.pid);
+        std::cout << "[OK]: Proceso '" << name << "' creado con PID " << pcb.pid
+                  << " e ingresado a la cola de LISTOS en el tick " << pcb.arrival_time << ".\n";
+    } else {
+        pcb.state = ProcessState::NEW;
+        std::cout << "[OK]: Proceso '" << name << "' creado con PID " << pcb.pid
+                  << " en estado NEW (llegada en tick " << pcb.arrival_time << ").\n";
+    }
 
-    std::cout << "[OK]: Proceso '" << name << "' creado con PID " << pcb.pid 
-              << " e ingresado a la cola de LISTOS en el tick " << pcb.arrival_time << ".\n";
+    g_system.process_table[pcb.pid] = pcb;
     pthread_mutex_unlock(&g_system.mutex);
 }
 static void cmd_edit(const std::vector<std::string>& tokens) {
@@ -73,13 +91,12 @@ static void cmd_edit(const std::vector<std::string>& tokens) {
     }
 
     // 2. Validar tipos
-    if (!isInteger(tokens[1]) || !isInteger(tokens[3])) {
+    int pid = 0;
+    int new_time = 0;
+    if (!parseIntStrict(tokens[1], pid) || !parseIntStrict(tokens[3], new_time)) {
         std::cout << "[ERROR DE TIPO]: El PID y el nuevo tiempo deben ser números enteros positivos.\n";
         return;
     }
-    
-    int pid = std::stoi(tokens[1]);
-    int new_time = std::stoi(tokens[3]);
 
     if (new_time < 0) {
         std::cout << "[ERROR DE RANGO]: El Arrival Time no puede ser negativo.\n";
@@ -105,9 +122,22 @@ static void cmd_edit(const std::vector<std::string>& tokens) {
         return;
     }
 
-    // 6. Aplicar la actualización
+    // 6. Aplicar la actualización y ajustar ciclo de vida NEW/READY
     int old_time = pcb.arrival_time;
     pcb.arrival_time = new_time;
+
+    if (pcb.arrival_time > g_system.clock_ticks) {
+        if (pcb.state != ProcessState::NEW) {
+            auto it = std::find(g_system.ready_queue.begin(), g_system.ready_queue.end(), pid);
+            if (it != g_system.ready_queue.end()) {
+                g_system.ready_queue.erase(it);
+            }
+            pcb.state = ProcessState::NEW;
+        }
+    } else if (pcb.state == ProcessState::NEW) {
+        pcb.state = ProcessState::READY;
+        g_system.ready_queue.push_back(pid);
+    }
 
     std::cout << "[OK]: Arrival Time del PID " << pid << " ('" << pcb.name 
               << "') actualizado de " << old_time << " a " << new_time << " ticks.\n";
@@ -146,18 +176,24 @@ static void cmd_load(const std::vector<std::string>& tokens) {
             };
             trim(name); trim(burst_s); trim(prio_s); trim(arr_s);
 
-            if (isInteger(burst_s) && isInteger(prio_s) && isInteger(arr_s)) {
+            int burst = 0, prio = 0, arr = 0;
+            if (parseIntStrict(burst_s, burst) && parseIntStrict(prio_s, prio) && parseIntStrict(arr_s, arr)) {
                 PCB pcb;
                 pcb.pid = g_system.next_pid++;
                 pcb.name = name;
-                pcb.state = ProcessState::READY;
-                pcb.initial_burst = std::stoi(burst_s);
+                pcb.initial_burst = burst;
                 pcb.remaining_burst = pcb.initial_burst;
-                pcb.priority = std::stoi(prio_s);
-                pcb.arrival_time = std::stoi(arr_s);
+                pcb.priority = prio;
+                pcb.arrival_time = arr;
+
+                if (pcb.arrival_time <= g_system.clock_ticks) {
+                    pcb.state = ProcessState::READY;
+                    g_system.ready_queue.push_back(pcb.pid);
+                } else {
+                    pcb.state = ProcessState::NEW;
+                }
 
                 g_system.process_table[pcb.pid] = pcb;
-                g_system.ready_queue.push_back(pcb.pid);
                 loaded_count++;
             }
         }
@@ -179,7 +215,7 @@ static void cmd_ps() {
 
     for (const auto& pair : g_system.process_table) {
         const auto& pcb = pair.second;
-        std::string burst_str = std::to_string(pcb.remaining_burst) + "s";
+        std::string burst_str = std::to_string(pcb.remaining_burst) + " ticks";
         std::cout << std::left << std::setw(8)  << pcb.pid 
                   << std::setw(16) << pcb.name 
                   << std::setw(14) << stateToString(pcb.state) 
@@ -195,11 +231,11 @@ static void cmd_pcb(const std::vector<std::string>& tokens) {
         std::cout << "[ERROR DE SINTAXIS]: Debe especificar el PID. Uso: pcb <PID>\n";
         return;
     }
-    if (!isInteger(tokens[1])) {
+    int pid = 0;
+    if (!parseIntStrict(tokens[1], pid)) {
         std::cout << "[ERROR DE TIPO]: El PID debe ser un número entero positivo.\n";
         return;
     }
-    int pid = std::stoi(tokens[1]);
 
     pthread_mutex_lock(&g_system.mutex);
     if (g_system.process_table.find(pid) == g_system.process_table.end()) {
@@ -248,11 +284,10 @@ static void cmd_set_sched(const std::vector<std::string>& tokens) {
 
     int quantum = 2;
     if (tokens.size() == 3) {
-        if (!isInteger(tokens[2])) {
+        if (!parseIntStrict(tokens[2], quantum)) {
             std::cout << "[ERROR DE TIPO]: El quantum debe ser un entero positivo.\n";
             return;
         }
-        quantum = std::stoi(tokens[2]);
         if (quantum <= 0) {
             std::cout << "[ERROR DE RANGO]: El quantum debe ser mayor a 0.\n";
             return;
@@ -272,11 +307,11 @@ static void cmd_set_sched(const std::vector<std::string>& tokens) {
 }
 
 static void cmd_set_speed(const std::vector<std::string>& tokens) {
-    if (tokens.size() != 2 || !isInteger(tokens[1])) {
+    int speed = 0;
+    if (tokens.size() != 2 || !parseIntStrict(tokens[1], speed)) {
         std::cout << "[ERROR DE SINTAXIS]: Uso correcto: set_speed <ms_por_tick>\n";
         return;
     }
-    int speed = std::stoi(tokens[1]);
     if (speed < 50 || speed > 5000) {
         std::cout << "[ERROR DE RANGO]: La velocidad debe estar entre 50 ms y 5000 ms.\n";
         return;
@@ -292,7 +327,7 @@ static void cmd_gantt() {
     std::cout << "DIAGRAMA DE GANTT (0 - " << g_system.clock_ticks << " ticks):\n";
     for (size_t i = 0; i < g_system.gantt_history.size(); ++i) {
         const auto& entry = g_system.gantt_history[i];
-        std::cout << "[" << entry.start_tick << "-" << entry.end_tick << "s: " << entry.process_name << "]";
+        std::cout << "[" << entry.start_tick << "-" << entry.end_tick << ": " << entry.process_name << "]";
         if (i + 1 < g_system.gantt_history.size()) std::cout << " -> ";
     }
     std::cout << "\n";

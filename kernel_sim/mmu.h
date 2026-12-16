@@ -53,7 +53,9 @@ struct MemoryEvent {
     int requested_page = 0;
     bool is_hit = false;
     bool is_replacement = false;
+    ReplacementPolicy policy = ReplacementPolicy::FIFO;
     int frame_number = -1;
+    int victim_pid = -1;
     int victim_page = -1;
     int victim_info_tick = -1;
 };
@@ -92,11 +94,12 @@ private:
                         const PageTableEntry& current, int current_page) const;
 
     void recordEvent(const PageTable& pt, int tick, int requested_page, bool is_hit,
-                     bool is_replacement, int frame_number, int victim_page,
-                     int victim_info_tick);
+                     bool is_replacement, int frame_number, int victim_pid,
+                     int victim_page, int victim_info_tick);
 
     void commitPage(PageTable& pt, int page, int frame, int current_tick,
-                    bool is_replacement, int victim_page, int victim_info_tick);
+                    bool is_replacement, int victim_pid, int victim_page,
+                    int victim_info_tick);
 
     bool replaceLocal(PageTable& pt, int requested_page, int current_tick);
     bool stealForeignFrame(PageTable& pt, int requested_page, int current_tick);

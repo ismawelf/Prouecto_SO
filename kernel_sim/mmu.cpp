@@ -66,7 +66,7 @@ void MemoryManager::accessPage(int pid, int ref_index, int current_tick) {
     if (entry.present) {
         ++total_hits;
         entry.last_used_tick = current_tick;
-        recordEvent(pt, current_tick, requested_page, true, false, entry.frame_number, -1, -1);
+        recordEvent(pt, current_tick, requested_page, true, false, entry.frame_number, -1, -1, -1);
         return;
     }
 
@@ -75,7 +75,7 @@ void MemoryManager::accessPage(int pid, int ref_index, int current_tick) {
     if (pt.resident_frames < MAX_RESIDENT_FRAMES) {
         const int free_frame = findFreeFrame();
         if (free_frame >= 0) {
-            commitPage(pt, requested_page, free_frame, current_tick, false, -1, -1);
+            commitPage(pt, requested_page, free_frame, current_tick, false, -1, -1, -1);
             ++pt.resident_frames;
             return;
         }
@@ -175,8 +175,8 @@ int MemoryManager::chooseVictimPage(const PageTable& pt) const {
 }
 
 void MemoryManager::recordEvent(const PageTable& pt, int tick, int requested_page, bool is_hit,
-                                bool is_replacement, int frame_number, int victim_page,
-                                int victim_info_tick) {
+                                bool is_replacement, int frame_number, int victim_pid,
+                                int victim_page, int victim_info_tick) {
     MemoryEvent event;
     event.tick = tick;
     event.pid = pt.pid;
@@ -184,14 +184,17 @@ void MemoryManager::recordEvent(const PageTable& pt, int tick, int requested_pag
     event.requested_page = requested_page;
     event.is_hit = is_hit;
     event.is_replacement = is_replacement;
+    event.policy = policy_;
     event.frame_number = frame_number;
+    event.victim_pid = victim_pid;
     event.victim_page = victim_page;
     event.victim_info_tick = victim_info_tick;
     event_log_.push_back(event);
 }
 
 void MemoryManager::commitPage(PageTable& pt, int page, int frame, int current_tick,
-                               bool is_replacement, int victim_page, int victim_info_tick) {
+                               bool is_replacement, int victim_pid, int victim_page,
+                               int victim_info_tick) {
     Frame& slot = ram_[static_cast<size_t>(frame)];
     slot.is_free = false;
     slot.pid = pt.pid;
@@ -203,7 +206,8 @@ void MemoryManager::commitPage(PageTable& pt, int page, int frame, int current_t
     entry.load_tick = current_tick;
     entry.last_used_tick = current_tick;
 
-    recordEvent(pt, current_tick, page, false, is_replacement, frame, victim_page, victim_info_tick);
+    recordEvent(pt, current_tick, page, false, is_replacement, frame, victim_pid, victim_page,
+                victim_info_tick);
 }
 
 bool MemoryManager::replaceLocal(PageTable& pt, int requested_page, int current_tick) {
@@ -223,7 +227,7 @@ bool MemoryManager::replaceLocal(PageTable& pt, int requested_page, int current_
     victim.present = false;
     victim.frame_number = -1;
 
-    commitPage(pt, requested_page, frame, current_tick, true, victim_page, victim_info);
+    commitPage(pt, requested_page, frame, current_tick, true, pt.pid, victim_page, victim_info);
     ++total_replacements;
     return true;
 }
@@ -293,10 +297,12 @@ bool MemoryManager::stealForeignFrame(PageTable& pt, int requested_page, int cur
         return false;
     }
 
+    const int victim_pid = ram_[static_cast<size_t>(best_frame)].pid;
     int victim_page = -1;
     int victim_info = -1;
     releaseFrameOwner(best_frame, victim_page, victim_info);
-    commitPage(pt, requested_page, best_frame, current_tick, true, victim_page, victim_info);
+    commitPage(pt, requested_page, best_frame, current_tick, true, victim_pid, victim_page,
+               victim_info);
     ++pt.resident_frames;
     ++total_replacements;
     return true;

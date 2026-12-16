@@ -1,0 +1,3 @@
+Sensor_Nav, 6, 1, 0, 32
+Control_Brazo, 3, 2, 1, 16
+Telemetria, 5, 1, 2, 40

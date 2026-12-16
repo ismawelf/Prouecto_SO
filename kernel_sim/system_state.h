@@ -9,14 +9,19 @@
 #include <pthread.h>
 
 struct SystemState {
-    // Cerrojo Mutex POSIX obligatorio para la sincronización entre CLI y Motor
+    // Cerrojo Mutex y variable de condición POSIX para sincronización
     pthread_mutex_t mutex;
+    pthread_cond_t main_cond;
 
     // Variables globales de tiempo y control del sistema
     int clock_ticks;                // Reloj discreto del sistema
     int speed_ms;                   // Retardo real por tick (defecto 1000 ms)
     bool is_engine_running;         // Control start / pause
     bool is_system_active;          // Control de cierre limpio (exit)
+
+    // Control para ventana GUI opcional (ejecutada en el hilo principal)
+    bool gui_requested;
+    bool gui_running;
 
     // Configuración de planificación
     SchedAlgorithm active_algorithm;
@@ -26,26 +31,29 @@ struct SystemState {
     // Generador autoincremental de PIDs
     int next_pid;
 
-    // Estructuras de datos de procesos
+    // Estructuras de datos de procesos (Planificador -> consulta únicamente PCB)
     std::map<int, PCB> process_table;     // Tabla completa de PCB por PID
     std::deque<int> ready_queue;           // Cola de PIDs en estado READY
     int running_pid;                       // PID del proceso en RUNNING (-1 si IDLE)
-    
+
+    // Subsistema de gestión de memoria desacoplado (MMU -> vinculado por PID)
+    MemoryManager mmu;
+
     // Historial para el Diagrama de Gantt
     std::vector<GanttEntry> gantt_history;
     int total_idle_ticks;
 
-    // MMU desacoplada: paginación bajo demanda y reemplazo local.
-    MemoryManager mmu;
-
-    SystemState() 
+    SystemState()
         : clock_ticks(0), speed_ms(1000), is_engine_running(false), is_system_active(true),
+          gui_requested(false), gui_running(false),
           active_algorithm(SchedAlgorithm::RR), quantum(2), current_quantum_used(0),
           next_pid(1), running_pid(-1), total_idle_ticks(0) {
         pthread_mutex_init(&mutex, nullptr);
+        pthread_cond_init(&main_cond, nullptr);
     }
 
     ~SystemState() {
+        pthread_cond_destroy(&main_cond);
         pthread_mutex_destroy(&mutex);
     }
 };

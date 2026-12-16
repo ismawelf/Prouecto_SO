@@ -1,0 +1,6 @@
+Proc_SinTamano, 4, 1, 0
+Proc_TamCero, 5, 2, 0, 0
+Proc_TamNegativo, 3, 1, 1, -16
+Proc_BurstNegativo, -4, 2, 1, 24
+Proc_TextoInvalido, cinco, 2, 2, treinta
+Proc_ArrivalNegativo, 3, 1, -2, 16

@@ -40,7 +40,7 @@ void* cpu_scheduler_thread(void* arg) {
 
         int sleep_duration = g_system.speed_ms;
 
-        // Paso A: admisión de procesos NEW cuya llegada ya ocurrió (orden de PID).
+        // 0. Admitir a la cola READY los procesos en estado NEW cuyo arrival_time ya llegó
         for (auto& pair : g_system.process_table) {
             auto& pcb = pair.second;
             if (pcb.state == ProcessState::NEW && pcb.arrival_time <= g_system.clock_ticks) {
@@ -49,7 +49,7 @@ void* cpu_scheduler_thread(void* arg) {
             }
         }
 
-        // Paso B: planificación de CPU solo con los PCB (RR o SRTF).
+        // 1. Verificar si hay desapropiación o selección de nuevo proceso en RUNNING
         if (g_system.running_pid == -1) {
             if (!g_system.ready_queue.empty()) {
                 if (g_system.active_algorithm == SchedAlgorithm::RR) {
@@ -84,16 +84,16 @@ void* cpu_scheduler_thread(void* arg) {
                     return g_system.process_table[a].remaining_burst < g_system.process_table[b].remaining_burst;
                 }
             );
-            
+
             if (g_system.process_table[*best_it].remaining_burst < current_remaining) {
-                // Desapropiar el proceso actual
+                // Desapropiar el proceso actual (conservando intactos sus marcos y PageTable en la MMU)
                 int old_pid = g_system.running_pid;
                 g_system.process_table[old_pid].state = ProcessState::READY;
                 g_system.ready_queue.push_back(old_pid);
 
                 g_system.running_pid = *best_it;
                 g_system.ready_queue.erase(best_it);
-                
+
                 auto& pcb = g_system.process_table[g_system.running_pid];
                 pcb.state = ProcessState::RUNNING;
                 if (pcb.start_time == -1) {
@@ -104,22 +104,29 @@ void* cpu_scheduler_thread(void* arg) {
             }
         }
 
-        // Paso C: la MMU observa el tick ya avanzado y luego se consume la ráfaga.
-        g_system.clock_ticks++;
-
-        for (int pid : g_system.ready_queue) {
-            g_system.process_table[pid].waiting_time++;
-        }
+        // 2. Ejecutar acceso a memoria en la MMU (síncrono, antes de consumir la ráfaga)
+        //    y simular consumo de ráfaga de CPU en el tick actual
+        int current_tick = g_system.clock_ticks + 1;
 
         if (g_system.running_pid != -1) {
             auto& pcb = g_system.process_table[g_system.running_pid];
-            const int ref_idx = pcb.initial_burst - pcb.remaining_burst;
-            g_system.mmu.accessPage(pcb.pid, ref_idx, g_system.clock_ticks);
+
+            // Paso 1 y 2 del flujo Fase II: identificar página referenciada y consultar MMU
+            int ref_index = pcb.initial_burst - pcb.remaining_burst;
+            g_system.mmu.accessPage(pcb.pid, ref_index, current_tick);
+
+            // Paso 3: consumir ciclo de CPU e incrementar reloj global
+            g_system.clock_ticks = current_tick;
+            for (int pid : g_system.ready_queue) {
+                g_system.process_table[pid].waiting_time++;
+            }
 
             pcb.remaining_burst--;
             g_system.current_quantum_used++;
+
             recordGantt(pcb.pid, pcb.name, g_system.clock_ticks);
 
+            // Verificar si el proceso terminó -> liberar inmediatamente sus marcos en RAM
             if (pcb.remaining_burst == 0) {
                 pcb.state = ProcessState::TERMINATED;
                 pcb.completion_time = g_system.clock_ticks;
@@ -127,21 +134,27 @@ void* cpu_scheduler_thread(void* arg) {
                 g_system.mmu.freeProcessFrames(pcb.pid);
                 g_system.running_pid = -1;
                 g_system.current_quantum_used = 0;
-            } else if (g_system.active_algorithm == SchedAlgorithm::RR &&
-                       g_system.current_quantum_used >= g_system.quantum) {
-                // Round Robin devuelve el proceso a READY sin tocar sus marcos.
+            }
+            // Paso 4: alternancia en RR (conservando marcos y PageTable en la MMU)
+            else if (g_system.active_algorithm == SchedAlgorithm::RR &&
+                     g_system.current_quantum_used >= g_system.quantum) {
                 pcb.state = ProcessState::READY;
                 g_system.ready_queue.push_back(pcb.pid);
                 g_system.running_pid = -1;
                 g_system.current_quantum_used = 0;
             }
         } else {
+            g_system.clock_ticks = current_tick;
+            for (int pid : g_system.ready_queue) {
+                g_system.process_table[pid].waiting_time++;
+            }
             g_system.total_idle_ticks++;
             recordGantt(-1, "IDLE", g_system.clock_ticks);
         }
 
-        // Paso D: soltar el mutex antes de dormir para no bloquear la CLI.
         pthread_mutex_unlock(&g_system.mutex);
+
+        // Retardo controlado fuera del mutex para permitir interacción continua de la CLI
         usleep(sleep_duration * 1000);
     }
 
